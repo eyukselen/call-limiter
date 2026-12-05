@@ -1,6 +1,7 @@
-from .limiter import CallLimiter, CallRetry, ResilientLimiter
+"""Public interface for the call_limiter package."""
 
-from importlib.metadata import version, PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, version
+from .limiter import CallLimiter, CallRetry, ResilientLimiter
 
 try:
     __version__ = version("call-limiter")
