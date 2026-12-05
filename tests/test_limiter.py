@@ -306,6 +306,22 @@ class TestCallRetry:
         assert my_retried_function.__name__ == "my_retried_function"
         assert my_retried_function.__doc__ == "Retry docstring."
 
+    @pytest.mark.parametrize(
+        ("kwargs", "exception"),
+        [
+            ({"retry_count": "5"}, TypeError),
+            ({"retry_count": -1}, ValueError),
+            ({"retry_interval": "1"}, TypeError),
+            ({"retry_interval": -1}, ValueError),
+            ({"retry_exceptions": [ValueError]}, TypeError),
+            ({"retry_exceptions": (ValueError, str)}, TypeError),
+            ({"on_retry": "not callable"}, TypeError),
+            ({"fallback": "not callable"}, TypeError),
+        ],
+    )
+    def test_invalid_parameters(self, kwargs, exception):
+        with pytest.raises(exception):
+            CallRetry(**kwargs)
 
 class TestResilientLimiter:
     def test_documented_scenario(self):

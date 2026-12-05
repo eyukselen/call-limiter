@@ -272,11 +272,59 @@ class CallRetry:
                 Receives the last exception, and its return value is used as the
                 overall result. If not provided, the last exception is raised.
         """
+        self._validate_parameters(
+            retry_count,
+            retry_interval,
+            retry_exceptions,
+            on_retry,
+            fallback,
+        )
         self.retry_count = retry_count
         self.retry_interval = retry_interval
         self.retry_exceptions = retry_exceptions
         self.on_retry = on_retry
         self.fallback = fallback
+
+    @staticmethod
+    def _validate_parameters(
+            retry_count: int,
+            retry_interval: float,
+            retry_exceptions: Tuple[Type[Exception], ...],
+            on_retry: Optional[Callable],
+            fallback: Optional[Callable],
+    ) -> None:
+        """Validate constructor parameters."""
+
+        # retry_count
+        if not isinstance(retry_count, int):
+            raise TypeError("retry_count must be an integer")
+
+        if retry_count < 0:
+            raise ValueError("retry_count must be non-negative")
+
+        # retry_interval
+        if not isinstance(retry_interval, (int, float)):
+            raise TypeError("retry_interval must be a number")
+
+        if retry_interval < 0:
+            raise ValueError("retry_interval must be non-negative")
+
+        # retry_exceptions
+        if not isinstance(retry_exceptions, tuple):
+            raise TypeError("retry_exceptions must be a tuple")
+
+        if not all(
+                isinstance(exc, type) and issubclass(exc, Exception)
+                for exc in retry_exceptions
+        ):
+            raise TypeError("retry_exceptions must contain only Exception subclasses")
+
+        # callbacks
+        if on_retry is not None and not callable(on_retry):
+            raise TypeError("on_retry must be callable or None")
+
+        if fallback is not None and not callable(fallback):
+            raise TypeError("fallback must be callable or None")
 
     def __call__(self, func: Callable) -> Callable:
         """Decorate a function to apply retry logic on each call.
