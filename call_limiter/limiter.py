@@ -1,7 +1,7 @@
-import time
 import threading
+import time
 from functools import wraps
-from typing import Callable, Tuple, Type, Optional, Any
+from typing import Any, Callable, Optional, Tuple, Type
 
 
 class CallLimiter:
