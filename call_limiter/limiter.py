@@ -226,7 +226,7 @@ class CallRetry:
     """A configurable retry decorator for resilient function execution.
 
     Wraps a function to automatically retry on specified exceptions, with
-    a fixed delay between attempts. Supports optional logging on each retry
+    a fixed delay between attempts. Supports optional callback on each retry
     and a fallback function when all retries are exhausted.
 
     Can be used as a decorator or called directly to wrap a function.
@@ -262,7 +262,8 @@ class CallRetry:
 
         Args:
             retry_count: Maximum number of retries after the initial attempt.
-                Total attempts will be ``retry_count + 1``. 1 being initial attempt.
+                The total number of attempts will be ``retry_count + 1``, including
+                the initial attempt.
             retry_interval: Delay in seconds between retry attempts.
             retry_exceptions: Tuple of exception types that trigger a retry.
                 Any exception not in this tuple will propagate immediately.
@@ -337,30 +338,24 @@ class CallRetry:
         """
         @wraps(func)
         def wrapper(*args, **kwargs):
-            last_exception = None
-
-            # 0 to retry_count means (retry_count + 1) total attempts
             for attempt in range(1, self.retry_count + 2):
                 try:
                     return func(*args, **kwargs)
 
                 except self.retry_exceptions as e:
-                    last_exception = e
-
                     # Check if we have attempts left
                     if attempt <= self.retry_count:
-                        # Observability: Fire the logger if provided
-                        if self.on_retry:
+                        if self.on_retry is not None:
                             self.on_retry(e, attempt)
 
                         time.sleep(self.retry_interval)
                         continue
 
                     # If we reach here, we've exhausted retries
-                    if self.fallback:
+                    if self.fallback is not None:
                         return self.fallback(e)
 
-                    raise last_exception
+                    raise
 
         return wrapper
 
@@ -407,7 +402,8 @@ class ResilientLimiter:
             allow_burst: if True all calls for this period shot instantly (burst)
                          if False all calls spaced evenly across period (drip)
             retry_count: Maximum number of retries after the initial attempt.
-                Total attempts will be ``retry_count + 1``. 1 being initial attempt.
+                The total number of attempts will be ``retry_count + 1``, including
+                the initial attempt.
             retry_interval: Delay in seconds between retry attempts.
             retry_exceptions: Tuple of exception types that trigger a retry.
                 Any exception not in this tuple will propagate immediately.

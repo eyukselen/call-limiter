@@ -356,6 +356,25 @@ class TestCallRetry:
         # It is not called after the third (final) attempt.
         assert callback_calls == [1, 2]
 
+    def test_on_retry_callback_exception_propagates(self):
+        """Ensures exceptions raised by on_retry propagate immediately."""
+
+        def failing_callback(exception, attempt_number):
+            raise RuntimeError("Callback failed")
+
+        def always_fail():
+            raise ValueError("Function failed")
+
+        retry = CallRetry(
+            retry_count=3,
+            retry_interval=0.01,
+            retry_exceptions=(ValueError,),
+            on_retry=failing_callback,
+        )
+
+        with pytest.raises(RuntimeError, match="Callback failed"):
+            retry(always_fail)()
+
 class TestResilientLimiter:
     def test_documented_scenario(self):
         """Validates the exact scenario described in documentation."""
