@@ -229,8 +229,11 @@ class TestCallRetry:
 
     def test_retry_raises_after_exhaustion_no_fallback(self):
         """Ensures the original exception is raised if no fallback is provided."""
+        attempts = 0
 
         def constant_fail():
+            nonlocal attempts
+            attempts += 1
             raise ValueError("Ultimate Failure")
 
         # No fallback passed here
@@ -239,6 +242,8 @@ class TestCallRetry:
         # We expect the decorator to eventually let the ValueError bubble up
         with pytest.raises(ValueError, match="Ultimate Failure"):
             retry(constant_fail)()
+
+        assert attempts == 3
 
     def test_on_retry_callback_receives_correct_args(self):
         """Ensures on_retry receives (exception, attempt_number) correctly."""
@@ -266,14 +271,18 @@ class TestCallRetry:
 
     def test_retry_count_zero(self):
         """Ensures retry_count=0 means exactly 1 attempt with no retries."""
+        attempts = 0
 
         def always_fail():
+            nonlocal attempts
+            attempts += 1
             raise ValueError("Boom")
 
         retry = CallRetry(retry_count=0, retry_interval=0.01, retry_exceptions=(ValueError,))
 
         with pytest.raises(ValueError, match="Boom"):
             retry(always_fail)()
+        assert attempts == 1
 
     def test_retry_catches_multiple_exception_types(self):
         """Ensures retry works with a tuple of multiple exception types."""
@@ -322,6 +331,30 @@ class TestCallRetry:
     def test_invalid_parameters(self, kwargs, exception):
         with pytest.raises(exception):
             CallRetry(**kwargs)
+
+    def test_on_retry_not_called_after_final_attempt(self):
+        """Ensures on_retry is only called when another retry will happen."""
+        callback_calls = []
+
+        def on_retry(exception, attempt_number):
+            callback_calls.append(attempt_number)
+
+        def always_fail():
+            raise ValueError("Permanent Failure")
+
+        retry = CallRetry(
+            retry_count=2,
+            retry_interval=0.01,
+            retry_exceptions=(ValueError,),
+            on_retry=on_retry,
+        )
+
+        with pytest.raises(ValueError, match="Permanent Failure"):
+            retry(always_fail)()
+
+        # Two retries are available, so the callback runs twice.
+        # It is not called after the third (final) attempt.
+        assert callback_calls == [1, 2]
 
 class TestResilientLimiter:
     def test_documented_scenario(self):
