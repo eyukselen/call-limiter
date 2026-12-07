@@ -30,7 +30,7 @@ class CallLimiter:
     - CPU efficient (minimal spin waiting)
     """
 
-    def __init__(self, calls: int, period: float = 1.0, allow_burst: bool = False):
+    def __init__(self, calls: int, period: float = 1.0, allow_burst: bool = False) -> None:
         """Initialize the CallLimiter.
 
         Args:
@@ -73,7 +73,7 @@ class CallLimiter:
         self.samples_collected = 0
         self.max_samples = 50
 
-    def _learn_jitter(self, requested_sleep: float, actual_sleep: float):
+    def _learn_jitter(self, requested_sleep: float, actual_sleep: float) -> None:
         """Learn average OS sleep overshoot.
 
         Args:
@@ -92,7 +92,7 @@ class CallLimiter:
             # Cap insane scheduler spikes
             self.os_jitter = min(self.os_jitter, 0.2)
 
-    def _sleep_precise(self, duration: float):
+    def _sleep_precise(self, duration: float) -> None:
         """
         High precision sleep with adaptive jitter compensation.
 
@@ -150,7 +150,7 @@ class CallLimiter:
         while time.perf_counter() < target:
             pass
 
-    def wait(self):
+    def wait(self) -> None:
         """
         Block until a call is allowed.
         """
@@ -256,7 +256,7 @@ class CallRetry:
             retry_exceptions: Tuple[Type[Exception], ...] = (Exception,),
             on_retry: Optional[Callable[[Exception, int], None]] = None,
             fallback: Optional[Callable[[Exception], Any]] = None
-    ):
+    ) -> None:
         """
         Initialize the CallRetry.
 
@@ -393,7 +393,7 @@ class ResilientLimiter:
             retry_exceptions: Tuple[Type[Exception], ...] = (Exception,),
             on_retry: Optional[Callable[[Exception, int], None]] = None,
             fallback: Optional[Callable[[Exception], Any]] = None
-    ):
+    ) -> None:
         """Initialize the ResilientLimiter.
 
         Args:
