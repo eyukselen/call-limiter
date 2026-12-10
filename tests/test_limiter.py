@@ -75,19 +75,24 @@ class TestCallLimiter:
         burst_duration = time.perf_counter() - start
         assert burst_duration < 0.01, f"Burst took {burst_duration}s, should be < 0.01s"
 
-        # 6th call must trigger the 'wall' and take ~0.2s from the start of the window
+        # 6th call must wait until the window releases: anchor + period
         fast_call()
         total_duration = time.perf_counter() - start
-        assert total_duration >= 0.2, "6th call did not wait for the refill drip"
+
+        assert total_duration == pytest.approx(period, abs=0.05), (
+            f"6th call released at {total_duration:.3f}s, expected ~{period}s "
+            "(window release = anchor + period)"
+        )
 
     def test_burst_fixed_window(self):
         """
-        Verifies Fixed Window burst behavior.
+        Verifies anchored fixed-window burst behavior.
 
         Expected:
-        - Initial 'calls' count is immediate.
-        - Subsequent calls block until the period has elapsed since window_start.
-        - After the window resets, the next burst is immediate again.
+        - Initial ``calls`` count is immediate.
+        - Subsequent calls block until ``period`` has elapsed since the
+          window's anchor (set by its first call).
+        - After the window releases, the next burst is immediate again.
         """
         calls = 3
         period = 0.5  # 500ms window
@@ -168,19 +173,43 @@ class TestCallLimiter:
         assert my_important_function.__doc__ == "This is the docstring."
 
     def test_limiter_recovery_after_pause(self):
-        """Ensures the bucket refills completely after a long pause."""
+        """Ensures a fully-spent window releases after the period, allowing an instant call after idle."""
         limiter = CallLimiter(calls=2, period=0.2, allow_burst=True)
 
         # Spend tokens
         limiter.wait()
         limiter.wait()
 
-        # Wait for full refill
+        # Wait past the window's release time (anchor + period)
         time.sleep(0.3)
 
         start = time.perf_counter()
-        limiter.wait()  # Should be instant
+        limiter.wait()  # Stale anchor resets; window re-opens instantly
         assert (time.perf_counter() - start) < 0.01
+
+    def test_no_overlap_across_windows(self):
+        """Two back-to-back full volleys cannot exceed quota in any rolling period."""
+        calls = 10
+        period = 0.5
+        limiter = CallLimiter(calls=calls, period=period, allow_burst=True)
+
+        timestamps = []
+        for _ in range(2 * calls):          # fire two full quotas back-to-back
+            limiter.wait()
+            timestamps.append(time.perf_counter())
+
+        # Max calls in any rolling window of length `period` must not
+        # exceed quota (small epsilon for measurement slop).
+        max_in_window = 0
+        lo = 0
+        for hi in range(len(timestamps)):
+            while timestamps[hi] - timestamps[lo] > period:
+                lo += 1
+            max_in_window = max(max_in_window, hi - lo + 1)
+
+        assert max_in_window <= calls + 2, (
+            f"{max_in_window} calls in a rolling {period}s window, quota is {calls}"
+        )
 
 
 class TestCallRetry:

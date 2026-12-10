@@ -13,31 +13,31 @@ class CallLimiter:
     Modes
     -----
     allow_burst=True
-        Fixed-window burst limiter.
-        first ``calls`` number of calls are fired immediately in the beginning of ``period``
-        Additional calls wait until next period.
+        Fixed-window burst limiter. Up to ``calls`` calls fire immediately
+        per window. The window opens on the first call and releases
+        ``period`` seconds later; further calls wait for the next window.
 
     allow_burst=False
-        Strict drip/paced limiter.
-        First ``calls`` number of calls evenly spaced across the ``period``.
-        Additional calls wait until next period.
+        Drip pace limiter. Calls are spaced evenly ``period / calls`` apart.
+        The rate never exceeds the configured rate; lateness only delays
+        calls.
 
     Features
     --------
     - Thread-safe
+    - O(1) memory regardless of quota
     - High-precision sleep
     - Adaptive OS jitter compensation
-    - CPU efficient (minimal spin waiting)
     """
-
     def __init__(self, calls: int, period: float = 1.0, allow_burst: bool = False) -> None:
         """Initialize the CallLimiter.
 
         Args:
-            calls: Number of calls allowed per period.
-            period: Window length in seconds.
-            allow_burst: if True all calls for this period shot instantly (burst).
-                         if False all calls spaced evenly across period (drip).
+            calls: Number of calls allowed per period. Must be positive.
+            period: Window length in seconds. Must be positive.
+            allow_burst:
+                If True, up to ``calls`` calls fire immediately per window (see class docstring).
+                    If False, calls are spaced evenly ``period / calls`` apart.
 
         Raises:
             ValueError: If ``calls`` or ``period`` is not positive.
@@ -56,17 +56,15 @@ class CallLimiter:
 
         self.lock = threading.Lock()
 
-        now = time.perf_counter()
-
         if allow_burst:
             # FIXED WINDOW MODE
             self.capacity = calls
             self.calls_in_window = 0
-            self.window_start = now
+            self.anchor = None
 
         else:
             # DRIP MODE
-            self.next_allowed_time = now
+            self.next_allowed_time = time.perf_counter()
 
         # Adaptive sleep jitter learning
         self.os_jitter = 0.0
@@ -155,35 +153,27 @@ class CallLimiter:
         Block until a call is allowed.
         """
         if self.allow_burst:
-
             while True:
-
                 with self.lock:
-
                     now = time.perf_counter()
-
-                    elapsed = now - self.window_start
-
-                    # Advance windows precisely
-                    if elapsed >= self.period:
-                        windows_passed = int(elapsed / self.period)
-
-                        self.window_start += (
-                                windows_passed * self.period
-                        )
-
+                    # Release the window one full period after ITS first call
+                    if self.anchor is not None and now >= self.anchor + self.period:
                         self.calls_in_window = 0
+                        self.anchor = None
 
                     # Still capacity left in this window
                     if self.calls_in_window < self.capacity:
+                        if self.anchor is None:
+                            self.anchor = now  # first call of this window
                         self.calls_in_window += 1
                         return
 
-                    # Window exhausted
-                    wait_time = self.period - (
-                            now - self.window_start
-                    )
+                    # Window exhausted: wait until the anchor ages out
+                    assert self.anchor is not None  # to make type checker happy
+                    wait_time = self.anchor + self.period - now
 
+                # must sleep outside the lock (deadlock otherwise) _sleep_precise re-acquires it,
+                # and a sleeping owner would deadlock the limiter.
                 self._sleep_precise(wait_time)
 
         else:
@@ -195,7 +185,7 @@ class CallLimiter:
 
                 scheduled_time = self.next_allowed_time
 
-                # Reserve next slot
+                # Reserve the next slot
                 self.next_allowed_time += self.period_per_call
 
             wait_time = scheduled_time - now
