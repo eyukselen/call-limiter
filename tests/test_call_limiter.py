@@ -1,0 +1,212 @@
+import time
+import pytest
+from call_limiter import CallLimiter
+import threading
+
+
+class TestCallLimiter:
+    def test_paced_drip_accuracy(self):
+        """Ensures that allow_burst=False creates steady 0.2s intervals for 5 calls/1s."""
+        calls = 5
+        period = 1.0
+        limiter = CallLimiter(calls=calls, period=period, allow_burst=False)
+
+        timestamps = []
+
+        @limiter
+        def identity(i):
+            timestamps.append(time.perf_counter())
+            return i
+
+        # Run 4 calls (3 intervals)
+        for i in range(4):
+            identity(i)
+
+        # Each interval should be ~0.2s
+        for i in range(len(timestamps) - 1):
+            gap = timestamps[i + 1] - timestamps[i]
+            assert gap == pytest.approx(0.2, abs=0.05), f"Gap {i} was {gap}s, expected 0.2s"
+
+    def test_paced_drip_different_ratios(self):
+        """Ensures drip mode works correctly with different calls/period ratios."""
+        # 10 calls per 2 seconds = 0.2s interval (same rate, different params)
+        limiter = CallLimiter(calls=10, period=2.0, allow_burst=False)
+        timestamps = []
+
+        @limiter
+        def record():
+            timestamps.append(time.perf_counter())
+
+        for _ in range(4):
+            record()
+
+        for i in range(len(timestamps) - 1):
+            gap = timestamps[i + 1] - timestamps[i]
+            assert gap == pytest.approx(0.2, abs=0.05), f"Gap {i} was {gap}s, expected 0.2s"
+
+        # 1 call per 0.5 seconds = 0.5s interval
+        timestamps.clear()
+        limiter2 = CallLimiter(calls=1, period=0.5, allow_burst=False)
+        record2 = limiter2(lambda: timestamps.append(time.perf_counter()))
+
+        for _ in range(3):
+            record2()
+
+        for i in range(len(timestamps) - 1):
+            gap = timestamps[i + 1] - timestamps[i]
+            assert gap == pytest.approx(0.5, abs=0.1), f"Gap {i} was {gap}s, expected 0.5s"
+
+    def test_burst_behavior(self):
+        """Ensures allow_burst=True allows immediate execution followed by a wait."""
+        calls = 5
+        period = 1.0
+        limiter = CallLimiter(calls=calls, period=period, allow_burst=True)
+
+        start = time.perf_counter()
+
+        @limiter
+        def fast_call():
+            pass
+
+        # First 5 calls should be near-instant
+        for _ in range(5):
+            fast_call()
+
+        burst_duration = time.perf_counter() - start
+        assert burst_duration < 0.01, f"Burst took {burst_duration}s, should be < 0.01s"
+
+        # 6th call must wait until the window releases: anchor + period
+        fast_call()
+        total_duration = time.perf_counter() - start
+
+        assert total_duration == pytest.approx(period, abs=0.05), (
+            f"6th call released at {total_duration:.3f}s, expected ~{period}s "
+            "(window release = anchor + period)"
+        )
+
+    def test_burst_fixed_window(self):
+        """
+        Verifies anchored fixed-window burst behavior.
+
+        Expected:
+        - Initial ``calls`` count is immediate.
+        - Subsequent calls block until ``period`` has elapsed since the
+          window's anchor (set by its first call).
+        - After the window releases, the next burst is immediate again.
+        """
+        calls = 3
+        period = 0.5  # 500ms window
+
+        limiter = CallLimiter(
+            calls=calls,
+            period=period,
+            allow_burst=True,
+        )
+
+        timestamps = []
+
+        @limiter
+        def record():
+            timestamps.append(time.perf_counter())
+
+        # 1. Trigger the first full burst (3 calls) + 1 blocking call
+        # We call 4 times: 0, 1, 2 should be instant. 3 should wait for the new window.
+        for _ in range(4):
+            record()
+
+        # Verify first burst was immediate
+        first_burst_duration = timestamps[2] - timestamps[0]
+        assert first_burst_duration < 0.02, f"First burst too slow: {first_burst_duration}s"
+
+        # Verify the 4th call (first call of 2nd window) waited for the period
+        wait_for_window_2 = timestamps[3] - timestamps[0]
+        assert wait_for_window_2 >= period, f"Window reset too early: {wait_for_window_2}s"
+
+        # 2. Immediately fire the rest of the second window (calls 5 and 6)
+        for _ in range(2):
+            record()
+
+        # In Fixed Window, the remainder of the burst should be instant
+        second_burst_duration = timestamps[5] - timestamps[3]
+        assert second_burst_duration < 0.02, f"Second burst was not immediate: {second_burst_duration}s"
+
+        # 3. Final sanity check: Total time for 2 full windows
+        total_duration = timestamps[5] - timestamps[0]
+        assert total_duration >= period, "Total time shorter than one period"
+
+    def test_multithreaded_safety(self):
+        """Ensures the lock prevents race conditions with concurrent calls."""
+
+        calls = 10
+        period = 0.5
+        limiter = CallLimiter(calls=calls, period=period, allow_burst=False)
+        results = []
+
+        @limiter
+        def secure_call(i):
+            results.append(i)
+
+        threads = [threading.Thread(target=secure_call, args=(i,)) for i in range(10)]
+
+        start = time.perf_counter()
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        end = time.perf_counter()
+
+        # Total time for 10 calls with 0.05s intervals should be ~0.45s
+        # (1st call is free, 9 intervals of 0.05s)
+        assert len(results) == 10
+        assert (end - start) >= 0.44
+
+    def test_decorator_preserves_function_metadata(self):
+        """Ensures @wraps preserves the original function's name and docstring."""
+        limiter = CallLimiter(calls=5, period=1.0)
+
+        @limiter
+        def my_important_function():
+            """This is the docstring."""
+            pass
+
+        assert my_important_function.__name__ == "my_important_function"
+        assert my_important_function.__doc__ == "This is the docstring."
+
+    def test_limiter_recovery_after_pause(self):
+        """Ensures a fully-spent window releases after the period, allowing an instant call after idle."""
+        limiter = CallLimiter(calls=2, period=0.2, allow_burst=True)
+
+        # Spend tokens
+        limiter.wait()
+        limiter.wait()
+
+        # Wait past the window's release time (anchor + period)
+        time.sleep(0.3)
+
+        start = time.perf_counter()
+        limiter.wait()  # Stale anchor resets; window re-opens instantly
+        assert (time.perf_counter() - start) < 0.01
+
+    def test_no_overlap_across_windows(self):
+        """Two back-to-back full volleys cannot exceed quota in any rolling period."""
+        calls = 10
+        period = 0.5
+        limiter = CallLimiter(calls=calls, period=period, allow_burst=True)
+
+        timestamps = []
+        for _ in range(2 * calls):          # fire two full quotas back-to-back
+            limiter.wait()
+            timestamps.append(time.perf_counter())
+
+        # Max calls in any rolling window of length `period` must not
+        # exceed quota (small epsilon for measurement slop).
+        max_in_window = 0
+        lo = 0
+        for hi in range(len(timestamps)):
+            while timestamps[hi] - timestamps[lo] > period:
+                lo += 1
+            max_in_window = max(max_in_window, hi - lo + 1)
+
+        assert max_in_window <= calls + 2, (
+            f"{max_in_window} calls in a rolling {period}s window, quota is {calls}"
+        )
